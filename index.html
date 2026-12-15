@@ -1,0 +1,309 @@
+<!DOCTYPE html>
+<html lang="nl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Repo monitor</title>
+<style>
+  :root {
+    --bg: #f6f7f9; --card: #fff; --ink: #1d2430; --muted: #6b7380; --line: #e3e6eb;
+    --accent: #0b3d6e; --ok: #2f7d4f; --warn: #b7791f; --bad: #b42318;
+  }
+  @media (prefers-color-scheme: dark) {
+    :root { --bg: #14171c; --card: #1c2027; --ink: #e6e9ee; --muted: #9aa3af;
+            --line: #2c323b; --accent: #7fb0e6; --ok: #5cc48a; --warn: #e0a84a; --bad: #f07068; }
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; font: 14px/1.45 -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+         background: var(--bg); color: var(--ink); }
+  header { display: flex; align-items: baseline; gap: 16px; padding: 20px 28px 8px; flex-wrap: wrap; }
+  h1 { font-size: 20px; margin: 0; }
+  .muted { color: var(--muted); }
+  main { padding: 0 28px 40px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; margin: 12px 0 18px; }
+  .tile { background: var(--card); border: 1px solid var(--line); border-radius: 10px; padding: 12px 14px; cursor: pointer; }
+  .tile.active { outline: 2px solid var(--accent); }
+  .tile .n { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .tile .l { color: var(--muted); font-size: 12px; }
+  .controls { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; margin-bottom: 12px; }
+  input[type=search] { padding: 7px 10px; border: 1px solid var(--line); border-radius: 8px;
+                       background: var(--card); color: var(--ink); min-width: 260px; font: inherit; }
+  button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
+           color: var(--ink); font: inherit; cursor: pointer; }
+  button:hover { border-color: var(--accent); }
+  table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line);
+          border-radius: 10px; overflow: hidden; }
+  th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
+  th { font-size: 12px; color: var(--muted); font-weight: 600; cursor: pointer; user-select: none; white-space: nowrap; }
+  th.sorted::after { content: " ↓"; } th.sorted.asc::after { content: " ↑"; }
+  tr:last-child td { border-bottom: none; }
+  td.num { text-align: right; font-variant-numeric: tabular-nums; }
+  a { color: var(--accent); text-decoration: none; } a:hover { text-decoration: underline; }
+  .name { font-weight: 600; }
+  .desc { color: var(--muted); font-size: 12px; max-width: 420px; }
+  .badge { display: inline-block; font-size: 11px; padding: 1px 6px; border-radius: 999px;
+           border: 1px solid var(--line); color: var(--muted); margin-left: 4px; }
+  .dot { display: inline-block; width: 9px; height: 9px; border-radius: 50%; margin-right: 5px; vertical-align: 0; }
+  .fresh { color: var(--ok); } .stale { color: var(--warn); } .old { color: var(--muted); }
+  .ci-SUCCESS { color: var(--ok); } .ci-FAILURE, .ci-ERROR { color: var(--bad); }
+  .ci-PENDING, .ci-EXPECTED { color: var(--warn); }
+  .local { font-size: 12px; white-space: nowrap; }
+  .local .warn { color: var(--warn); font-weight: 600; }
+  .local .path { color: var(--muted); }
+  .msg { font-size: 12px; color: var(--muted); max-width: 300px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+  .error { background: color-mix(in srgb, var(--bad) 12%, var(--card)); border: 1px solid var(--bad);
+           border-radius: 10px; padding: 12px 14px; margin: 12px 0; }
+  code { background: var(--line); padding: 1px 5px; border-radius: 4px; }
+  .site { font-size: 12px; margin-bottom: 4px; white-space: nowrap; }
+  .sitemeta { color: var(--muted); font-size: 11px; padding-left: 14px; }
+  .sitemeta .warn { color: var(--warn); font-weight: 600; }
+  .up { color: var(--ok); } .down { color: var(--bad); font-weight: 600; }
+  h2 { font-size: 15px; margin: 28px 0 8px; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Repo monitor</h1>
+  <span class="muted" id="who"></span>
+  <span class="muted" id="stamp"></span>
+</header>
+<main>
+  <div id="error"></div>
+  <div class="tiles" id="tiles"></div>
+  <div class="controls">
+    <input type="search" id="q" placeholder="Zoek op naam, beschrijving of taal…">
+    <label><input type="checkbox" id="archived"> toon gearchiveerd</label>
+    <label><input type="checkbox" id="forks"> toon forks</label>
+    <button id="reload">Vernieuwen</button>
+  </div>
+  <table>
+    <thead><tr id="head"></tr></thead>
+    <tbody id="rows"><tr><td class="muted">Laden…</td></tr></tbody>
+  </table>
+  <div id="netlify"></div>
+  <div id="localOnly"></div>
+</main>
+<script>
+var data = null;
+var sortKey = "pushed_at", sortAsc = false, tileFilter = null;
+
+var COLS = [
+  { key: "name", label: "Repository" },
+  { key: "pushed_at", label: "Laatste push" },
+  { key: "last_commit", label: "Laatste commit (hoofdtak)" },
+  { key: "site", label: "Website" },
+  { key: "ci", label: "CI" },
+  { key: "issues", label: "Issues", num: true },
+  { key: "prs", label: "PR's", num: true },
+  { key: "stars", label: "★", num: true },
+  { key: "local", label: "Lokale kopie" }
+];
+
+var TILES = [
+  { id: "all", label: "repo's", test: function () { return true; } },
+  { id: "week", label: "gewijzigd deze week", test: function (r) { return ageDays(r.pushed_at) <= 7; } },
+  { id: "stale", label: "> 1 jaar stil", test: function (r) { return ageDays(r.pushed_at) > 365; } },
+  { id: "prs", label: "met open PR's", test: function (r) { return r.prs > 0; } },
+  { id: "issues", label: "met open issues", test: function (r) { return r.issues > 0; } },
+  { id: "site", label: "met website", test: function (r) { return r.sites.length > 0; } },
+  { id: "down", label: "website offline", test: function (r) { return r.sites.some(siteDown); } },
+  { id: "behind", label: "deploy loopt achter", test: function (r) { return r.sites.some(function (s) { return deployBehind(r, s); }); } },
+  { id: "ci", label: "CI faalt", test: function (r) { return r.ci === "FAILURE" || r.ci === "ERROR"; } },
+  { id: "dirty", label: "lokaal niet opgeslagen werk", test: hasLocalWork },
+  { id: "noclone", label: "geen lokale kopie", test: function (r) { return !r.clones.length; } }
+];
+
+function ageDays(iso) { return iso ? (Date.now() - new Date(iso)) / 864e5 : Infinity; }
+
+function relTime(iso) {
+  if (!iso) return "—";
+  var d = ageDays(iso);
+  if (d < 1 / 24) return Math.max(1, Math.round(d * 1440)) + " min geleden";
+  if (d < 1) return Math.round(d * 24) + " u geleden";
+  if (d < 2) return "gisteren";
+  if (d < 30) return Math.round(d) + " dagen geleden";
+  if (d < 365) { var m = Math.round(d / 30.4); return m + (m === 1 ? " maand" : " maanden") + " geleden"; }
+  var y = d / 365.25;
+  return y.toFixed(1).replace(".", ",") + " jaar geleden";
+}
+function ageClass(iso) { var d = ageDays(iso); return d <= 30 ? "fresh" : d <= 365 ? "stale" : "old"; }
+function fullDate(iso) { return iso ? new Date(iso).toLocaleString("nl-BE") : ""; }
+function esc(s) { return String(s == null ? "" : s).replace(/[&<>"]/g, function (c) {
+  return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]; }); }
+
+function siteDown(s) { return !s.status || s.status >= 400; }
+// Last deploy more than a day older than the last commit on the default branch.
+function deployBehind(r, s) {
+  return !!(s.deployed_at && r.last_commit &&
+            new Date(r.last_commit) - new Date(s.deployed_at) > 864e5);
+}
+function hostOf(u) { return u.replace(/^https?:\/\//, ""); }
+
+function siteCell(r) {
+  if (!r.sites.length) return '<span class="muted">—</span>';
+  return r.sites.map(function (s) {
+    var down = siteDown(s);
+    var state = down ? '<span class="down" title="HTTP ' + (s.status || "geen antwoord") + '">● ' +
+                (s.status || "offline") + "</span>" : '<span class="up" title="HTTP ' + s.status + '">●</span>';
+    var meta = [esc(s.provider)];
+    if (s.deployed_at) meta.push("deploy " + relTime(s.deployed_at));
+    if (deployBehind(r, s)) meta.push('<span class="warn" title="Laatste commit is nieuwer dan de laatste deploy">loopt achter</span>');
+    if (s.admin_url) meta.push('<a href="' + esc(s.admin_url) + '" target="_blank">beheer</a>');
+    return '<div class="site" title="Gevonden via: ' + esc(s.sources.join(", ")) + '">' + state + ' <a href="' +
+           esc(s.url) + '" target="_blank">' + esc(hostOf(s.url)) + '</a><div class="sitemeta">' + meta.join(" · ") + "</div></div>";
+  }).join("");
+}
+
+function hasLocalWork(r) {
+  return r.clones.some(function (c) { return c.dirty || c.ahead || !c.upstream; });
+}
+
+function visible() {
+  var q = document.getElementById("q").value.toLowerCase();
+  var showArch = document.getElementById("archived").checked;
+  var showForks = document.getElementById("forks").checked;
+  return data.repos.filter(function (r) {
+    if (r.archived && !showArch) return false;
+    if (r.fork && !showForks) return false;
+    if (tileFilter && !tileFilter.test(r)) return false;
+    if (q && (r.name + " " + r.description + " " + (r.language || "")).toLowerCase().indexOf(q) < 0) return false;
+    return true;
+  });
+}
+
+function sortVal(r, k) {
+  if (k === "site") return r.sites.length ? (r.sites.some(siteDown) ? 2 : 1) : 0;
+  if (k === "local") return r.clones.length ? (hasLocalWork(r) ? 2 : 1) : 0;
+  if (k === "pushed_at" || k === "last_commit") return r[k] ? new Date(r[k]).getTime() : 0;
+  var v = r[k]; return typeof v === "string" ? v.toLowerCase() : (v == null ? -1 : v);
+}
+
+function renderTiles() {
+  var base = data.repos.filter(function (r) {
+    return (!r.archived || document.getElementById("archived").checked) &&
+           (!r.fork || document.getElementById("forks").checked);
+  });
+  document.getElementById("tiles").innerHTML = TILES.map(function (t) {
+    var n = base.filter(t.test).length;
+    var active = tileFilter && tileFilter.id === t.id ? " active" : "";
+    return '<div class="tile' + active + '" data-id="' + t.id + '"><div class="n">' + n +
+           '</div><div class="l">' + t.label + '</div></div>';
+  }).join("");
+}
+
+function localCell(r) {
+  if (!r.clones.length) return '<span class="muted">—</span>';
+  return r.clones.map(function (c) {
+    var bits = [];
+    if (c.dirty === null) bits.push('<span class="muted" title="git status duurde te lang (bestanden mogelijk enkel in de cloud)">status onbekend</span>');
+    else if (c.dirty) bits.push('<span class="warn">' + c.dirty + " gewijzigd</span>");
+    if (c.ahead) bits.push('<span class="warn">' + c.ahead + " niet gepusht</span>");
+    if (c.behind) bits.push(c.behind + " achter");
+    if (!c.upstream) bits.push('<span class="warn">geen upstream</span>');
+    if (!bits.length) bits.push('<span class="fresh">schoon</span>');
+    else if (bits.length === 1 && c.dirty === null && c.upstream && !c.ahead) bits.push('<span class="fresh">gepusht</span>');
+    var short = c.path.replace(/^\/Users\/[^/]+/, "~");
+    return '<div class="local">' + bits.join(" · ") + ' <span class="path" title="' + esc(c.path) + '">' +
+           esc(c.branch || "") + " · " + esc(short) + "</span></div>";
+  }).join("");
+}
+
+function render() {
+  renderTiles();
+  document.getElementById("head").innerHTML = COLS.map(function (c) {
+    var cls = c.key === sortKey ? "sorted" + (sortAsc ? " asc" : "") : "";
+    return '<th data-key="' + c.key + '" class="' + cls + '">' + c.label + "</th>";
+  }).join("");
+
+  var rows = visible().sort(function (a, b) {
+    var x = sortVal(a, sortKey), y = sortVal(b, sortKey);
+    var o = x < y ? -1 : x > y ? 1 : 0;
+    return sortAsc ? o : -o;
+  });
+
+  document.getElementById("rows").innerHTML = rows.length ? rows.map(function (r) {
+    var badges = "";
+    badges += r.private ? '<span class="badge">privé</span>' : '<span class="badge">publiek</span>';
+    if (r.archived) badges += '<span class="badge">gearchiveerd</span>';
+    if (r.fork) badges += '<span class="badge">fork</span>';
+    if (r.permission !== "ADMIN") badges += '<span class="badge">' + esc((r.permission || "").toLowerCase()) + "</span>";
+    var lang = r.language ? '<span class="dot" style="background:' + esc(r.language_color || "#999") + '"></span>' + esc(r.language) : "";
+    return "<tr>" +
+      '<td><a class="name" href="' + esc(r.url) + '" target="_blank">' + esc(r.name) + "</a>" + badges +
+        '<div class="desc">' + esc(r.description) + (lang ? (r.description ? " · " : "") + lang : "") +
+        (r.homepage ? ' · <a href="' + esc(r.homepage) + '" target="_blank">site</a>' : "") + "</div></td>" +
+      '<td class="' + ageClass(r.pushed_at) + '" title="' + fullDate(r.pushed_at) + '">' + relTime(r.pushed_at) + "</td>" +
+      '<td title="' + fullDate(r.last_commit) + '">' + relTime(r.last_commit) +
+        '<div class="msg" title="' + esc(r.last_message) + '">' + esc(r.last_message || "") + "</div></td>" +
+      "<td>" + siteCell(r) + "</td>" +
+      '<td class="ci-' + esc(r.ci) + '">' + (r.ci ? { SUCCESS: "✓ ok", FAILURE: "✗ faalt", ERROR: "✗ fout",
+          PENDING: "… bezig", EXPECTED: "… wacht" }[r.ci] || esc(r.ci) : '<span class="muted">—</span>') + "</td>" +
+      '<td class="num"><a href="' + esc(r.url) + '/issues" target="_blank">' + r.issues + "</a></td>" +
+      '<td class="num"><a href="' + esc(r.url) + '/pulls" target="_blank">' + r.prs + "</a></td>" +
+      '<td class="num">' + r.stars + "</td>" +
+      "<td>" + localCell(r) + "</td></tr>";
+  }).join("") : '<tr><td colspan="9" class="muted">Geen repo\'s voor deze selectie.</td></tr>';
+
+  var nu = data.netlify_unlinked || [];
+  var netlifyHtml = !data.netlify_available ?
+    '<p class="muted">Netlify-sites niet opgehaald: log in met <code>netlify login</code> om ze te zien.</p>' :
+    nu.length ? "<h2>Netlify-sites zonder gekoppelde repo</h2>" +
+    '<table><thead><tr><th>Site</th><th>Status</th><th>Laatste deploy</th><th></th></tr></thead><tbody>' +
+    nu.map(function (s) {
+      return '<tr><td><a href="' + esc(s.url) + '" target="_blank">' + esc(hostOf(s.url)) + "</a></td><td>" +
+        (siteDown(s) ? '<span class="down">● ' + (s.status || "offline") + "</span>" : '<span class="up">●</span> online') +
+        "</td><td>" + (s.published_at ? relTime(s.published_at) : '<span class="muted">nooit</span>') +
+        '</td><td><a href="' + esc(s.admin_url || "") + '" target="_blank">beheer</a></td></tr>';
+    }).join("") + "</tbody></table>" : "";
+  document.getElementById("netlify").innerHTML = netlifyHtml;
+
+  var lo = data.local_only;
+  document.getElementById("localOnly").innerHTML = lo.length ?
+    "<h2>Lokale repo's zonder overeenkomende GitHub-repo</h2>" +
+    '<table><thead><tr><th>Map</th><th>Remote</th><th>Status</th></tr></thead><tbody>' +
+    lo.map(function (c) {
+      return "<tr><td>" + esc(c.path.replace(/^\/Users\/[^/]+/, "~")) + "</td><td>" +
+        (c.slug ? esc(c.slug) : '<span class="muted">geen GitHub-remote</span>') + "</td><td>" +
+        localCell({ clones: [c] }) + "</td></tr>";
+    }).join("") + "</tbody></table>" : "";
+}
+
+function load(rescan) {
+  document.getElementById("stamp").textContent = "ophalen…";
+  fetch("/api/repos" + (rescan ? "?local=1" : "")).then(function (r) { return r.json(); }).then(function (d) {
+    data = d;
+    document.getElementById("who").textContent = d.login ? "@" + d.login : "";
+    document.getElementById("stamp").textContent = "bijgewerkt " + new Date(d.generated_at).toLocaleTimeString("nl-BE") +
+      (d.local_busy ? " · lokale mappen worden gescand…" : d.local_at ? " · lokale scan " + new Date(d.local_at).toLocaleTimeString("nl-BE") : "");
+    clearTimeout(window._poll);
+    if (d.local_busy) window._poll = setTimeout(function () { load(); }, 15000);
+    document.getElementById("error").innerHTML = d.error ?
+      '<div class="error"><b>GitHub niet bereikbaar.</b> ' + esc(d.error) +
+      '<br>Log eenmalig in in een terminal met <code>gh auth login</code> en klik daarna op Vernieuwen. ' +
+      "Lokale kopieën worden hieronder wel getoond.</div>" : "";
+    render();
+  }).catch(function (e) {
+    document.getElementById("error").innerHTML = '<div class="error">Server niet bereikbaar: ' + esc(e) + "</div>";
+  });
+}
+
+document.getElementById("head").addEventListener("click", function (e) {
+  var k = e.target.getAttribute("data-key"); if (!k) return;
+  if (k === sortKey) sortAsc = !sortAsc; else { sortKey = k; sortAsc = k === "name"; }
+  render();
+});
+document.getElementById("tiles").addEventListener("click", function (e) {
+  var el = e.target.closest(".tile"); if (!el) return;
+  var t = TILES.filter(function (t) { return t.id === el.getAttribute("data-id"); })[0];
+  tileFilter = (tileFilter && tileFilter.id === t.id) || t.id === "all" ? null : t;
+  render();
+});
+["q", "archived", "forks"].forEach(function (id) {
+  document.getElementById(id).addEventListener("input", function () { if (data) render(); });
+});
+document.getElementById("reload").addEventListener("click", function () { load(true); });
+load();
+setInterval(load, 10 * 60 * 1000);
+</script>
+</body>
+</html>

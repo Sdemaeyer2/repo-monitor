@@ -1,0 +1,4 @@
+# Local settings: your own folders and hidden repos
+config.json
+__pycache__/
+.DS_Store
