@@ -31,6 +31,11 @@
   button { padding: 7px 12px; border: 1px solid var(--line); border-radius: 8px; background: var(--card);
            color: var(--ink); font: inherit; cursor: pointer; }
   button:hover { border-color: var(--accent); }
+  button:disabled { opacity: .6; cursor: default; }
+  button.busy::before { content: ""; display: inline-block; width: 10px; height: 10px; margin-right: 6px;
+    border: 2px solid var(--muted); border-top-color: transparent; border-radius: 50%;
+    animation: spin .8s linear infinite; vertical-align: -1px; }
+  @keyframes spin { to { transform: rotate(360deg); } }
   table { width: 100%; border-collapse: collapse; background: var(--card); border: 1px solid var(--line);
           border-radius: 10px; overflow: hidden; }
   th, td { text-align: left; padding: 9px 12px; border-bottom: 1px solid var(--line); vertical-align: top; }
@@ -268,9 +273,27 @@ function render() {
     }).join("") + "</tbody></table>" : "";
 }
 
-function load(rescan) {
-  document.getElementById("stamp").textContent = "ophalen…";
-  fetch("/api/repos" + (rescan ? "?local=1" : "")).then(function (r) { return r.json(); }).then(function (d) {
+// Busy while a request is in flight or the local scan still runs. The Mac app
+// listens (webkit message "busy") to show its toolbar spinner.
+var inFlight = 0, localBusy = false;
+function setBusy() {
+  var busy = inFlight > 0 || localBusy;
+  var btn = document.getElementById("reload");
+  btn.disabled = inFlight > 0;
+  btn.classList.toggle("busy", busy);
+  btn.textContent = inFlight > 0 ? "Bezig…" : "Vernieuwen";
+  if (window.webkit && webkit.messageHandlers && webkit.messageHandlers.busy)
+    webkit.messageHandlers.busy.postMessage(busy);
+}
+
+// Full refresh: GitHub and Netlify again, rescan local clones, recheck every site.
+function fullRefresh() { if (!inFlight) load(true); }
+
+function load(full) {
+  inFlight++; setBusy();
+  document.getElementById("stamp").textContent = full ? "alles wordt ververst…" : "ophalen…";
+  fetch("/api/repos" + (full ? "?refresh=1" : "")).then(function (r) { return r.json(); }).then(function (d) {
+    inFlight--; localBusy = !!d.local_busy; setBusy();
     data = d;
     document.getElementById("who").textContent = d.login ? "@" + d.login : "";
     document.getElementById("stamp").textContent = "bijgewerkt " + new Date(d.generated_at).toLocaleTimeString("nl-BE") +
@@ -283,6 +306,7 @@ function load(rescan) {
       "Lokale kopieën worden hieronder wel getoond.</div>" : "";
     render();
   }).catch(function (e) {
+    inFlight--; setBusy();
     document.getElementById("error").innerHTML = '<div class="error">Server niet bereikbaar: ' + esc(e) + "</div>";
   });
 }
@@ -301,7 +325,7 @@ document.getElementById("tiles").addEventListener("click", function (e) {
 ["q", "archived", "forks"].forEach(function (id) {
   document.getElementById(id).addEventListener("input", function () { if (data) render(); });
 });
-document.getElementById("reload").addEventListener("click", function () { load(true); });
+document.getElementById("reload").addEventListener("click", fullRefresh);
 load();
 setInterval(load, 10 * 60 * 1000);
 </script>

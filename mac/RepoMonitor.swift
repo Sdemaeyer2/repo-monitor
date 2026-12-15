@@ -10,20 +10,31 @@ let url = URL(string: "http://localhost:\(port)/")!
 let folder = Bundle.main.object(forInfoDictionaryKey: "RMFolder") as? String ?? ""
 let python = Bundle.main.object(forInfoDictionaryKey: "RMPython") as? String ?? "/usr/bin/python3"
 
-final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate {
+final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, WKUIDelegate,
+                         WKScriptMessageHandler, NSToolbarDelegate {
     var window: NSWindow!
     var web: WKWebView!
     var server: Process?
+    let refreshID = NSToolbarItem.Identifier("refresh")
+    var refreshButton: NSButton!
+    var spinner: NSProgressIndicator!
 
     func applicationDidFinishLaunching(_ note: Notification) {
         buildMenu()
-        web = WKWebView(frame: .zero, configuration: WKWebViewConfiguration())
+        let config = WKWebViewConfiguration()
+        config.userContentController.add(self, name: "busy")  // page reports refresh state
+        web = WKWebView(frame: .zero, configuration: config)
         web.navigationDelegate = self
         web.uiDelegate = self
         window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 820),
                           styleMask: [.titled, .closable, .miniaturizable, .resizable],
                           backing: .buffered, defer: false)
         window.title = "Repo Monitor"
+        let toolbar = NSToolbar(identifier: "main")
+        toolbar.delegate = self
+        toolbar.displayMode = .iconOnly
+        window.toolbar = toolbar
+        window.toolbarStyle = .unified
         window.contentView = web
         window.center()
         window.setFrameAutosaveName("RepoMonitorWindow")
@@ -93,13 +104,46 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKNavigationDelegate, 
 
     // ---- menu
 
-    @objc func reload() { web.reload() }
+    // ---- refresh: toolbar button and ⌘R run the page's full refresh
+
+    @objc func refresh() {
+        web.evaluateJavaScript("typeof fullRefresh === 'function' ? fullRefresh() : location.reload()")
+    }
+
+    func userContentController(_ c: WKUserContentController, didReceive message: WKScriptMessage) {
+        guard message.name == "busy", let busy = message.body as? Bool else { return }
+        if busy { spinner.startAnimation(nil) } else { spinner.stopAnimation(nil) }
+        refreshButton.toolTip = busy ? "Bezig met verversen…" : "Alles verversen (⌘R)"
+    }
+
+    func toolbarDefaultItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, refreshID] }
+    func toolbarAllowedItemIdentifiers(_ t: NSToolbar) -> [NSToolbarItem.Identifier] { [.flexibleSpace, refreshID] }
+
+    func toolbar(_ t: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                 willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+        guard id == refreshID else { return nil }
+        spinner = NSProgressIndicator()
+        spinner.style = .spinning
+        spinner.controlSize = .small
+        spinner.isDisplayedWhenStopped = false
+        refreshButton = NSButton(image: NSImage(systemSymbolName: "arrow.clockwise",
+                                                accessibilityDescription: "Vernieuwen")!,
+                                 target: self, action: #selector(refresh))
+        refreshButton.bezelStyle = .texturedRounded
+        refreshButton.toolTip = "Alles verversen (⌘R)"
+        let stack = NSStackView(views: [spinner, refreshButton])
+        stack.spacing = 8
+        let item = NSToolbarItem(itemIdentifier: id)
+        item.label = "Vernieuwen"
+        item.view = stack
+        return item
+    }
 
     func buildMenu() {
         let main = NSMenu()
         let appItem = NSMenuItem(); main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "Vernieuw venster", action: #selector(reload), keyEquivalent: "r")
+        appMenu.addItem(withTitle: "Vernieuwen", action: #selector(refresh), keyEquivalent: "r")
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Verberg Repo Monitor", action: #selector(NSApplication.hide(_:)), keyEquivalent: "h")
         appMenu.addItem(withTitle: "Stop Repo Monitor", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")

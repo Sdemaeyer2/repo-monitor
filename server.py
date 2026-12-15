@@ -378,9 +378,12 @@ def refresh_local(force=False):
 
 # ---------------------------------------------------------------- API
 
-def collect(force_local=False):
+def collect(force=False):
+    """force: a full refresh (Vernieuwen): rescan local clones, recheck every site."""
     cfg = load_config()
-    refresh_local(force=force_local)
+    refresh_local(force=force)
+    if force:
+        URL_CACHE.clear()
     result = {"generated_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
               "login": None, "repos": [], "local_only": [], "error": None,
               "scan_roots": cfg["scan_roots"],
@@ -419,7 +422,7 @@ def collect(force_local=False):
 class Handler(BaseHTTPRequestHandler):
     def do_GET(self):
         if self.path.startswith("/api/repos"):
-            body = json.dumps(collect(force_local="local=1" in self.path)).encode()
+            body = json.dumps(collect(force="refresh=1" in self.path)).encode()
             ctype = "application/json"
         elif self.path in ("/", "/index.html"):
             with open(os.path.join(HERE, "index.html"), "rb") as f:

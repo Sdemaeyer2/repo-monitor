@@ -42,3 +42,7 @@ background and is refreshed every 15 minutes or when you click *Vernieuwen*.
 `~/Applications`. The app starts `server.py` from this folder if it is not already
 running, shows the dashboard in its own window, opens GitHub links in your browser,
 and stops the server again when you quit. Rebuild after moving this folder.
+
+**Vernieuwen** (the toolbar button, ⌘R, or the button in the page) is a full refresh:
+GitHub and Netlify are fetched again, local clones are rescanned and every site is
+checked again. A spinner in the toolbar turns until the local scan has finished.
